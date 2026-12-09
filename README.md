@@ -6,9 +6,10 @@ Training, evaluation, and export code for the speech separation models in:
 > Separation for Improving Automatic Speech Recognition in Conversational Audio
 > Recordings". Journal and DOI will be added on publication.
 
-Includes the training loop, Pol-SESS (Polish two-speaker) corpus loader,
-evaluation and model export scripts, five separation architectures, and
-experiment configs (including the two paper models).
+Includes the training loop, Pol-SESS (simulated two-speaker mixtures of Polish
+and other-language speech) corpus loader, evaluation and model export scripts,
+five separation architectures, and experiment configs (including the two paper
+models).
 
 Sibling repositories:
 
@@ -37,9 +38,10 @@ pip install -r requirements.txt
 For exact pinned versions from a passing test environment, install
 `requirements-tested.txt` (see its header command).
 
-The paper's configs require **PyTorch >= 2.14** (`torch.compile` fails on
-TF-MossFormer's 16 kHz validation graph in PyTorch 2.11). Disable compilation
-with `--no-compile` or `training.torch_compile: false`.
+The paper's configs require **PyTorch >= 2.14** when compiled (`torch.compile`
+fails on TF-MossFormer's 16 kHz validation graph in PyTorch 2.11). On older
+PyTorch (or without compilation), disable compilation with `--no-compile` or
+`training.torch_compile: false`.
 
 ## Getting the data
 
@@ -47,8 +49,9 @@ Generate the Pol-SESS corpus with
 [PolSESS-revised](https://github.com/traktorex/PolSESS-revised) (MATLAB and
 the source datasets listed in its README).
 
-PolSESS-revised renders one subset (`train`, `val`, or `test`) and one scene
-type (indoor = reverberant, outdoor = anechoic) per run. Use
+PolSESS-revised renders one subset (`train`, `val`, or `test`) per run, with
+indoor (reverberant), outdoor (no added reverb), or both scene types; the paper
+used separate indoor and outdoor runs per subset. Use
 `scripts/prepare_corpus.py` once per subset to merge those runs into the single
 directory and index CSV the loader expects (interleaves rows across runs, links
 or copies audio into `<dest>/<subset>/`, writes the index CSV, and verifies all
@@ -69,24 +72,24 @@ smaller validation set). Pass the resulting corpus path via `--data-root` or
 `POLSESS_DATA_ROOT`.
 
 **Paper corpus recipe:** 16 kHz, merged from one indoor and one outdoor run per
-subset (50/50 indoor/outdoor, alternating rows): 128,000 train, 1,000 validation
-(subsampled from a larger validation render), and 12,800 test mixtures.
-PolSESS-revised is unseeded, so newly generated corpora match the recipe rather
-than exact mixtures.
+subset (50/50 indoor/outdoor; alternating rows for train and test): 128,000
+train, 1,000 validation (stratified-subsampled from a larger validation
+render), and 12,800 test mixtures. New renders follow the same recipe rather
+than reproducing the exact paper mixtures.
 
 **Expected layout per subset** (`train/`, `val/`, `test/`): audio directories
 `mix/`, `clean/`, `scene/`, `event/` (plus `sp1_reverb/`, `sp2_reverb/`,
 `ev_reverb/` for indoor rows, identified by a non-empty `reverbForSpeaker1`
-column) and index CSV `corpus_<corpus_dir_name>_<subset>_final.csv` (the loader
-also accepts any unique `corpus_*_<subset>_final.csv`). `train_max_samples: N`
+column) and index CSV `corpus_<folder>_<subset>_final.csv` (the loader also
+accepts any unique `corpus_*_<subset>_final.csv`). `data.train_max_samples: N`
 takes the first `N` training rows. The loader verifies the first mixture's
 sampling rate against `data.sample_rate`.
 
 **MM-IPC variants:** During training and evaluation, the loader builds
 eight background conditions via Mix Modification by Inverted Phase Cancellation
 (subtracting stored layers from the full mix): `SER`, `SR`, `ER`, `R`, `C` on
-indoor rows and `SE`, `S`, `E`, `C` on outdoor rows (`S` = scene, `E` = event,
-`R` = reverb, `C` = clean speech only).
+indoor rows and `SE`, `S`, `E`, `C` on outdoor rows (letters name the layers
+kept: `S` = scene, `E` = event, `R` = reverb; `C` keeps clean speech only).
 
 **Optional corpus checks** (CPU, `--data-root <corpus>`):
 
@@ -112,21 +115,24 @@ python train.py --config experiments/tf_mossformer/s_128k_16kHz_css_imb10.yaml \
 Both configs train TF-MossFormer S (5.92 M parameters) at 16 kHz on 128,000
 training mixtures: SA-tSDR loss (Source-Aggregated thresholded SDR, 30 dB
 threshold — handles silent targets where SI-SDR is undefined), speaker activity
-patterns from epoch 3 (randomly gating speakers into `both_full`, `turn`,
-`lone_core`, `single`, or `none`), up to 10 dB level imbalance (one speaker
-attenuated by up to 10 dB), AdamW (`lr: 2.5e-4`, 4,000 warm-up steps), batch
-size 1, seed 42. The comparison model trains on variant `C` only (one-stage
-`curriculum_learning`) and monitors `C` (`monitor_variants: [C]`).
+patterns from epoch 3 (randomly gating speakers into `both_full` (both
+throughout), `turn` (hand-over with overlap), `lone_core` (hand-over with a
+gap), `single` (one speaker), or `none` (background only)), up to 10 dB level
+imbalance (one speaker attenuated by up to 10 dB), AdamW (`lr: 2.5e-4`, 4,000
+warm-up steps), batch size 1, seed 42. The comparison model trains on variant
+`C` only (one-stage `curriculum_learning`) and monitors `C`
+(`monitor_variants: [C]`).
 
-Activity patterns `turn` and `lone_core` require clips >= 3.5 s
-(`MIN_TURN_CLIP_S` in `datasets/polsess_dataset.py`; generator default is 4 s).
+Activity patterns `turn` and `lone_core` require clips >= 3.5 s (the loader
+refuses shorter clips; `MIN_TURN_CLIP_S` in `datasets/polsess_dataset.py`;
+generator default is 4 s).
 
 **Runtime:** Batch size 2 exceeds 10 GB VRAM at 16 kHz, so training uses batch
 size 1 (~6.5 hours per epoch on an RTX 3080 (10 GB) with `torch.compile`).
-Per-epoch validation runs `per_variant_validation` (all eight variants over the
-50/50 split: 4,500 forward passes on a 1,000-item val set) plus 1,000 CSS
-(continuous speech separation) pattern-validation passes; set
-`data.val_max_samples: N` to cap both.
+Per-epoch validation runs with `per_variant_validation` enabled (all eight
+variants over the 50/50 split: 4,500 forward passes on a 1,000-item val set)
+plus 1,000 CSS (continuous speech separation) diagnostic validation passes (see
+[Code layout](#code-layout)); set `data.val_max_samples: N` to cap both.
 
 **Checkpoints** are written to `checkpoints/<model_type>/<task>/<run_name>/`
 (task codes: `SB` separate both speakers; `ES`/`EB` enhance one speaker or both
@@ -246,11 +252,11 @@ Notes:
 - Treat these as starting points, not tuned recipes for published numbers.
 - The 8 kHz configs require an 8 kHz Pol-SESS corpus (encoder/STFT sizes are in
   samples; the loader rejects sample-rate mismatches).
-- In config/run names (`16k_...`, `128k_...`, `...-real16k`), `16k`/`128k`
-  denotes training mixtures (`train_max_samples`), while `16kHz`/`8k` denotes
-  sampling rate.
-- TF-MossFormer M and L are ~2.5% larger than the paper's stated counts (whose
-  own table figures are internally inconsistent).
+- In config/run names (`16k_...`, `128k_...`, W&B project `...-real16k`),
+  `16k`/`128k` denotes training mixtures (`data.train_max_samples`), while
+  `16kHz`/`8k` denotes sampling rate.
+- TF-MossFormer M and L are ~2.5% larger than the TF-MossFormer paper's stated
+  counts (whose own table figures are internally inconsistent).
 - Training reads only the Pol-SESS layout (Libri2Mix is evaluation-only).
 - Sweeps: `train_sweep.py` runs a [W&B sweep](https://docs.wandb.ai/guides/sweeps)
   (example: `sweeps/1-baselines-SB/dprnn.yaml`; set the corpus via
@@ -287,8 +293,8 @@ Requires no dataset or GPU. In the `requirements-tested.txt` environment
 
 [polsess-models](https://github.com/traktorex/polsess-models) is the
 pip-installable inference package for released models; `polsess-training` is
-run directly from a clone. Its `models/` directory matches polsess-models
-version 0.1.4 file for file, plus `models/factory.py`.
+run directly from a clone. This repository's `models/` directory matches
+polsess-models version 0.1.4 file for file, plus `models/factory.py`.
 
 ## Known behaviours
 
@@ -302,8 +308,9 @@ Preserved to match the code that trained the released models:
   activity-pattern draws) re-seeds each epoch from `(seed, epoch)` so resumed
   runs match uninterrupted runs.
 - **Provenance:** The released models were trained from a working copy with
-  local edits not yet committed at training time; this repository contains
-  those edits and recipes, not a bit-exact training record.
+  uncommitted local edits; this repository holds that code as committed
+  afterwards (reproducing their logged training behaviour), not a bit-exact
+  training record.
 
 ## Licence
 
