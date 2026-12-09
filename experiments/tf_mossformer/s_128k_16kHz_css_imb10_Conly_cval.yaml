@@ -1,0 +1,102 @@
+# TF-MossFormer S at 16 kHz, trained on the clean variant only: the paper's
+# comparison model (released in polsess-models as tf-mossformer-s-16k-c-only).
+#
+# The same recipe as s_128k_16kHz_css_imb10.yaml (the main model: architecture,
+# corpus, seed, activity patterns from epoch 3, 10 dB level imbalance, SA-tSDR
+# loss, optimiser, warm-up, learning-rate schedule, batch size, precision and
+# patience; see its header), with one intended change in the training data: the
+# MM-IPC variant set is {C} (clean speech, no scene, event or reverberation)
+# instead of all eight. A one-stage curriculum_learning entry pins it.
+#
+# Model selection follows what this model can improve: the learning-rate
+# schedule, early stopping and *_best.pt follow the validation SI-SDRi on C
+# (training.monitor_variants: [C]); a clean-only model cannot raise the mean
+# over all eight variants. Validation still scores all eight variants and the
+# full pattern validation set (val_css), as in the main config, so the two runs
+# can be compared epoch by epoch. validation_variants: [C] would instead also
+# shrink val_css to C items.
+#
+# Consequences of {C} that follow from the code's own rules:
+#   - C is in both the indoor and the outdoor variant lists, so all 128,000
+#     rows are used, rendered without scene, event and reverberation.
+#   - the activity pattern 'none' (background only) is drawn as 'single' on C
+#     items, which have no background, so the realised shares are both_full
+#     0.40, turn 0.25, lone_core 0.10, single 0.25, none 0.00.
+#
+# Every epoch is saved (save_every_epoch): the released model is epoch 22
+# (see the README). Cost as for the main config: batch size 2 does not fit a
+# 10 GB GPU at 16 kHz. A stopped run continues with
+#   python train.py --resume <run folder>/tf_mossformer_SB_last.pt
+
+data:
+  dataset_type: polsess
+  batch_size: 1            # Batch size 2 does not fit a 10 GB GPU at 16 kHz.
+  num_workers: 2
+  prefetch_factor: 2
+  task: SB
+  sample_rate: 16000
+  train_max_samples: 128000
+  activity_patterns:
+    both_full: 0.40
+    turn: 0.25
+    lone_core: 0.10
+    single: 0.20
+    none: 0.05
+  level_imbalance_db: 10.0
+
+model:
+  model_type: tf_mossformer
+  tf_mossformer:           # Paper Table 1, S column, STFT doubled for 16 kHz.
+    C: 2
+    D: 96
+    num_blocks: 4
+    ffn_hidden_dim: 256
+    conv_kernel_size: 4
+    conv_stride: 1
+    n_heads: 4
+    num_groups: 4
+    window_t: 31
+    window_f: 7
+    n_fft: 256
+    hop_length: 128
+    gate_kernel_size: 4
+    attn_dropout: 0.0
+
+training:
+  seed: 42
+  loss: sa_tsdr
+  sa_tsdr_threshold_db: 30.0
+  activity_patterns_start_epoch: 3
+  optimizer: adamw
+  lr: 0.00025
+  warmup_steps: 4000
+  weight_decay: 0.01
+  grad_clip_norm: 5.0
+  lr_factor: 0.5
+  lr_patience: 1
+  num_epochs: 150
+  early_stopping_patience: 8
+  use_amp: true
+  save_dir: checkpoints
+  save_all_checkpoints: false
+  save_every_epoch: true
+
+  use_wandb: true
+  wandb_project: polsess-separation-css
+  wandb_run_name: tf_mossformer_s_128k_16kHz_css_imb10_Conly_cval_42
+  log_level: INFO
+
+  # The training-data change: the clean variant only. A single-entry curriculum is
+  # the only way to pin the training variant set (training/setup.py reads
+  # curriculum_learning[0].variants); lr_scheduler: start enables ReduceLROnPlateau
+  # from epoch 1, as in the main config (no curriculum = enabled from the start;
+  # its first step is after epoch 1's validation either way).
+  curriculum_learning:
+    - epoch: 1
+      variants: ["C"]
+      lr_scheduler: start
+
+  # Validate all eight variants (as the main config), monitor C only.
+  per_variant_validation: true
+  validation_variants: null
+  monitor_variants: ["C"]

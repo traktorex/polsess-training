@@ -1,0 +1,93 @@
+# TF-MossFormer S at 16 kHz: the paper's main model (released in polsess-models
+# as tf-mossformer-s-16k).
+#
+# Trains TF-MossFormer size S (5.92 M parameters) to separate two speakers
+# (task SB) on the 128,000 training mixtures of a 16 kHz PolSESS render, on all
+# eight MM-IPC variants. What is particular about it:
+#   - speaker activity patterns (data.activity_patterns, shares below): plain
+#     two-speaker items, speaker turns, a turn with a gap, one speaker, and
+#     background only. Epochs 1-2 train on plain two-speaker items; the
+#     patterns start at epoch 3.
+#   - up to 10 dB level imbalance between the two speakers.
+#   - the SA-tSDR loss with a 30 dB threshold, which is defined for silent
+#     targets (utils/losses.py).
+#   - the TF-MossFormer paper's optimiser (AdamW, weight decay 0.01, 4,000
+#     linear warm-up steps), with its learning rate of 1e-3 at batch 4 scaled
+#     linearly to 2.5e-4 at batch 1. The learning rate is halved after
+#     two epochs without improvement (lr_patience 1; the TF-MossFormer paper
+#     uses 3), and training stops after 8 epochs without improvement (the
+#     paper: 10), at most 150 epochs.
+# The model architecture is the TF-MossFormer paper's size S with the STFT
+# doubled for 16 kHz (n_fft 256, hop 128: the same 16 ms window and 8 ms hop
+# as the paper's 128 / 64 at 8 kHz).
+#
+# Validation scores all eight variants of the 1,000-mixture validation set; the
+# learning-rate schedule, early stopping and *_best.pt follow their mean
+# SI-SDRi. The pattern validation set (val_css) is logged every epoch and not
+# monitored. Every epoch is saved (save_every_epoch): the released model is
+# epoch 36 (see the README).
+#
+# Observed cost: batch size 2 does not fit a 10 GB GPU at 16 kHz. One training
+# epoch took about 6.5 hours on a 10 GB GPU with the model compiled, plus
+# validation. Needs PyTorch 2.14 or newer (see the README).
+
+data:
+  dataset_type: polsess
+  batch_size: 1            # Batch size 2 does not fit a 10 GB GPU at 16 kHz.
+  num_workers: 2
+  prefetch_factor: 2
+  task: SB
+  sample_rate: 16000
+  train_max_samples: 128000
+  activity_patterns:
+    both_full: 0.40
+    turn: 0.25
+    lone_core: 0.10
+    single: 0.20
+    none: 0.05
+  level_imbalance_db: 10.0  # One speaker attenuated by up to 10 dB (with probability 1/2).
+
+model:
+  model_type: tf_mossformer
+  tf_mossformer:           # Paper Table 1, S column, STFT doubled for 16 kHz.
+    C: 2
+    D: 96
+    num_blocks: 4
+    ffn_hidden_dim: 256
+    conv_kernel_size: 4
+    conv_stride: 1
+    n_heads: 4
+    num_groups: 4
+    window_t: 31
+    window_f: 7
+    n_fft: 256
+    hop_length: 128
+    gate_kernel_size: 4
+    attn_dropout: 0.0
+
+training:
+  seed: 42
+  loss: sa_tsdr
+  sa_tsdr_threshold_db: 30.0
+  activity_patterns_start_epoch: 3
+  optimizer: adamw
+  lr: 0.00025
+  warmup_steps: 4000
+  weight_decay: 0.01
+  grad_clip_norm: 5.0
+  lr_factor: 0.5
+  lr_patience: 1
+  num_epochs: 150
+  early_stopping_patience: 8
+  use_amp: true
+  save_dir: checkpoints
+  save_all_checkpoints: false
+  save_every_epoch: true
+
+  use_wandb: true
+  wandb_project: polsess-separation-css
+  wandb_run_name: tf_mossformer_s_128k_16kHz_css_imb10_42
+  log_level: INFO
+
+  per_variant_validation: true
+  validation_variants: null

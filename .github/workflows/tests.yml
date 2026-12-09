@@ -1,0 +1,24 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  cpu:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install FFmpeg (TorchCodec reads and writes audio with the system's FFmpeg)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+      - name: Install (CPU build of PyTorch)
+        run: |
+          pip install --index-url https://download.pytorch.org/whl/cpu torch torchaudio torchcodec
+          pip install -r requirements.txt
+      - name: Test
+        run: pytest

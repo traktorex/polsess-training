@@ -1,0 +1,62 @@
+# MossFormer2 at the depth of its paper (24 blocks, 55.75 M parameters) at
+# 16 kHz.
+#
+# The same corpus, geometry and protocol as 128k_matched_16kHz_final.yaml (see
+# its header: 16 kHz render, encoder kernel 32 / stride 16, all eight MM-IPC
+# variants from epoch 1, validation on all eight variants), with num_blocks 24
+# instead of 11.
+#
+# Recipe: not the hyper-parameter search of the 11-block model, which was tuned
+# for that depth, but a plain recipe: learning rate 1.5e-4 at batch size 1,
+# weight decay 0, gradient clip 5.0, attention dropout 0.1 (the upstream
+# default), lr_patience 1, early_stopping_patience 8.
+#
+# Observed cost on a 12 GB GPU (bf16, uncompiled, batch 1, 4 s clips): peak
+# 6.9 GiB and 0.53 s per step, about 4 % slower than the same model at 8 kHz,
+# which trained at roughly 6 to 7 hours per epoch.
+
+data:
+  dataset_type: polsess
+  batch_size: 1            # ~55.7M model: one mixture per step (memory).
+  num_workers: 2           # IO knob only — 16 kHz clips are 2x the bytes.
+  prefetch_factor: 2
+  task: SB
+  sample_rate: 16000       # The corpus must be a 16 kHz render; a guard, not a resampler.
+  train_max_samples: 128000
+  # val_max_samples omitted -> full validation set (each variant on the rows that admit it).
+
+model:
+  model_type: mossformer2
+  mossformer2:
+    N: 512           # Encoder feature dim = transformer/GFSMN working dim.
+    kernel_size: 32  # DOUBLED for 16 kHz: still a 2 ms window, stride 16 = 1 ms hop (8 kHz: 16).
+    C: 2
+    num_blocks: 24   # The MossFormer2 paper's GFSMN depth (128k_matched_16kHz_final.yaml: 11).
+    attn_dropout: 0.1   # Upstream default, not tuned.
+
+training:
+  # ---- Plain recipe (NOT the 11-block model's hyper-parameter search) ----
+  seed: 42
+  lr: 0.00015              # At batch size 1.
+  weight_decay: 0.0
+  grad_clip_norm: 5.0
+  lr_factor: 0.5
+  lr_patience: 1           # Halve after 2 epochs without improvement (all-8 per-variant validation is a stable signal).
+  num_epochs: 100          # Cap; early stopping governs.
+  early_stopping_patience: 8
+  use_amp: true            # bf16 without GradScaler (trainer dispatches on model_type).
+  amp_eps: 0.0001
+  save_dir: checkpoints
+  save_all_checkpoints: false
+
+  use_wandb: true
+  wandb_project: polsess-separation-16kHz-128k   # Own project: SI-SDR at 16 kHz is not comparable with 8 kHz results.
+  wandb_run_name: mossformer2_full_128k_16kHz_final_42
+  log_level: INFO
+
+  # No curriculum: all 8 MM-IPC variants (incl. C) from epoch 1.
+
+  # Per-variant validation drives the LR scheduler + best-checkpoint logic via avg SI-SDRi;
+  # all 8 MM-IPC variants are evaluated each epoch.
+  per_variant_validation: true
+  validation_variants: null   # null = all 8 MM-IPC variants.

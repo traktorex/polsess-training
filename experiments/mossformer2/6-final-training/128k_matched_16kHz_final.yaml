@@ -1,0 +1,74 @@
+# MossFormer2 with 11 blocks (26.43 M parameters, about the size of SepFormer)
+# at 16 kHz.
+#
+# Trains MossFormer2 (Zhao et al. 2023, arXiv:2312.11825) to separate two
+# speakers (task SB) on the 128,000 training mixtures of a 16 kHz PolSESS
+# render, on all eight MM-IPC variants from epoch 1 (no curriculum). Validation
+# scores all eight variants; the learning-rate schedule, early stopping and
+# *_best.pt follow their mean SI-SDRi.
+#
+# Geometry: the encoder kernel is doubled for 16 kHz (kernel_size 32, stride
+# 16), which keeps the 8 kHz frame rate (2 ms window, 1 ms hop): the masking
+# network sees the same sequence length per second of audio as at 8 kHz, with
+# the same attention cost and memory, and each frame covers twice the samples.
+# Keeping kernel 16 would halve the window to 1 ms and double the sequence
+# length; that is what ClearerVoice's own 16 kHz MossFormer2 checkpoint does,
+# at about twice the cost per step. The longer kernel adds 16,384 parameters to
+# the encoder and decoder.
+#
+# Recipe: the learning rate, weight decay, gradient clip and attention dropout
+# come from a hyper-parameter search for this architecture on an 8 kHz
+# corpus (the search itself is not published), used unchanged; there was
+# no search at 16 kHz. lr_patience 1 and
+# early_stopping_patience 10.
+#
+# Observed cost on a 12 GB GPU (bf16, uncompiled, batch 2, 4 s clips): peak
+# 6.1 GiB, the same as at 8 kHz, and a step about 10 % slower than at 8 kHz,
+# where the same model trained at about 3.4 hours per epoch.
+
+data:
+  dataset_type: polsess
+  batch_size: 2          # As at 8 kHz; the equal frame rate keeps the memory profile.
+  num_workers: 2         # IO knob only — 16 kHz clips are 2x the bytes.
+  prefetch_factor: 2
+  task: SB
+  sample_rate: 16000     # The corpus must be a 16 kHz render; a guard, not a resampler.
+  train_max_samples: 128000
+  # val_max_samples omitted -> full validation set (each variant on the rows that admit it).
+
+model:
+  model_type: mossformer2
+  mossformer2:
+    N: 512           # Encoder feature dim = transformer/GFSMN working dim
+    kernel_size: 32  # DOUBLED for 16 kHz: still a 2 ms window, stride 16 = 1 ms hop (8 kHz: 16)
+    C: 2
+    num_blocks: 11   # SepFormer-matched (~26.4M params)
+    attn_dropout: 0.07030979282783663   # From the hyper-parameter search (sweep key `dropout`)
+
+training:
+  # ---- From the hyper-parameter search at 8 kHz (see header; the search itself is not published) ----
+  seed: 42
+  lr: 0.00021453268112520653
+  weight_decay: 0.0000002411171709120079
+  grad_clip_norm: 3.069697862323048
+  # ---- Pinned for final training ----
+  lr_factor: 0.5
+  lr_patience: 1
+  num_epochs: 100
+  early_stopping_patience: 10
+  use_amp: true                 # bf16 without GradScaler (trainer dispatches on model_type).
+  amp_eps: 0.0001
+  save_dir: checkpoints
+  save_all_checkpoints: false
+
+  use_wandb: true
+  wandb_project: polsess-separation-16kHz-128k   # Own project: SI-SDR at 16 kHz is not comparable with 8 kHz results.
+  wandb_run_name: mossformer2_matched_128k_16kHz_final_42
+  log_level: INFO
+
+  # No curriculum: all 8 MM-IPC variants (incl. C) from epoch 1.
+
+  # Per-variant validation drives the LR scheduler and best-checkpoint logic
+  # via avg SI-SDRi; all 8 variants are evaluated each epoch.
+  per_variant_validation: true
+  validation_variants: null   # null = all 8 MM-IPC variants.

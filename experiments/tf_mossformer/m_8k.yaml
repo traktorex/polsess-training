@@ -1,0 +1,78 @@
+# TF-MossFormer M at 8 kHz, on the first 16,000 training rows.
+#
+# The same as s_8k.yaml (see its header for the architecture, the recipe and
+# its changes from the TF-MossFormer paper) except for the three capacity
+# settings of the TF-MossFormer paper's Table 1, size M: D 96 -> 128,
+# num_blocks 4 -> 6, ffn_hidden_dim 256 -> 384, and batch size 1 with the
+# learning rate scaled linearly to 2.5e-4.
+#
+# It builds 17,338,020 parameters (17.34 M) against that paper's 16.9 M, about
+# 2.6 % more. Sizes M and L both come out about 2.5 % above the paper's figures
+# while S matches: the paper's figures for S and for M/L imply module sizes
+# that do not agree with each other, and this build follows the literal
+# reading of the paper's figures, which matches S. State the difference
+# wherever this model's size is quoted.
+#
+# Observed cost on a 12 GB GPU (bf16, uncompiled): batch 1 peaks at 6.1 GiB
+# and 0.51 s per step; batch 2 does not fit. At batch 1 an epoch of 16,000
+# rows has 16,000 optimizer steps, so the 4,000-step warm-up spans a quarter
+# epoch; about 2.3 hours per epoch uncompiled, without validation.
+
+data:
+  dataset_type: polsess
+  batch_size: 1            # The TF-MossFormer paper's batch is 4; only batch 1 fits 12 GB (see header); no gradient accumulation.
+  num_workers: 2           # IO knob only.
+  prefetch_factor: 2
+  task: SB
+  sample_rate: 8000        # The corpus must be an 8 kHz render; a guard, not a resampler.
+  train_max_samples: 16000
+  val_max_samples: null
+
+model:
+  model_type: tf_mossformer
+  tf_mossformer:
+    C: 2
+    D: 128                 # Embedding dim (paper Table 1, M).
+    num_blocks: 6          # B.
+    ffn_hidden_dim: 384    # H — Conv-SwiGLU hidden dim.
+    conv_kernel_size: 4
+    conv_stride: 1
+    n_heads: 4
+    num_groups: 4
+    window_t: 31           # w_T — local window on the frame axis.
+    window_f: 7            # w_F — local window on the frequency axis.
+    gate_kernel_size: 4
+    n_fft: 128             # 16 ms at 8 kHz -> F = 65 bins.
+    hop_length: 64         # 8 ms at 8 kHz -> T = 501 frames for a 4.000 s clip.
+    attn_dropout: 0.0
+
+training:
+  # ---- TF-MossFormer paper's recipe (arXiv:2607.21128 §3.1 = TF-Locoformer's upstream WSJ0-2mix config) ----
+  seed: 42
+  optimizer: adamw
+  lr: 0.00025               # Paper: 1e-3 @ batch 4, scaled linearly with the batch (lr/sample constant): x1/4 at batch 1. Peak LR, reached at the end of warmup.
+  warmup_steps: 4000       # Linear warmup to `lr`: a quarter of a 16,000-step epoch at batch 1.
+  weight_decay: 0.01
+  grad_clip_norm: 5.0
+  lr_factor: 0.5
+  lr_patience: 1
+  num_epochs: 150
+  early_stopping_patience: 10
+  use_amp: true            # bf16 without GradScaler (trainer dispatches on model_type).
+  save_dir: checkpoints
+  save_all_checkpoints: false
+
+  use_wandb: true
+  wandb_project: polsess-separation-real16k
+  wandb_run_name: 16k_tf_mossformer_m_42
+  log_level: INFO
+
+  # ---- Protocol ----
+  validation_variants: ["SER", "SE"]
+  # per_variant_validation left at its default (false).
+
+  # Single-stage curriculum, as in s_8k.yaml.
+  curriculum_learning:
+    - epoch: 1
+      variants: ["R", "S", "SR", "E", "ER", "SE", "SER"]
+      lr_scheduler: start

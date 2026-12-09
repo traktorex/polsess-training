@@ -1,0 +1,91 @@
+# TF-MossFormer S at 16 kHz, plain two-speaker training (PIT SI-SDR loss, no
+# activity patterns).
+#
+# Trains TF-MossFormer size S (5.92 M parameters) to separate two speakers
+# (task SB) on the 128,000 training mixtures of a 16 kHz PolSESS render, on all
+# eight MM-IPC variants from epoch 1 (no curriculum). It is the paper's main
+# config without the activity patterns, the level imbalance and the SA-tSDR
+# loss.
+#
+# Architecture: the TF-MossFormer paper's Table 1, size S, with the STFT doubled
+# for 16 kHz: n_fft 256 / hop 128 keep the paper's 16 ms window and 8 ms hop
+# (T = 501 frames for a 4 s clip) and double the frequency axis from 65 to 129
+# bins. Keeping n_fft 128 at 16 kHz would instead double the frame count and
+# leave an 8 ms window. No parameter depends on the number of bins, so the
+# model has the same 5.92 M parameters as at 8 kHz. window_f stays at the
+# paper's 7 bins, which now span about 5 % of the spectrum instead of 11 %.
+#
+# Recipe: the TF-MossFormer paper's optimiser (AdamW, weight decay 0.01, 4,000
+# linear warm-up steps), with its learning rate of 1e-3 at batch 4 scaled
+# linearly to 2.5e-4 at batch 1. The learning rate is halved after two epochs
+# without improvement (lr_patience 1; the TF-MossFormer paper uses 3), and
+# training stops after 8 epochs without improvement (the paper: 10), at most
+# 150 epochs. Validation scores all eight variants of the validation set; the
+# schedule, early stopping and *_best.pt follow their mean SI-SDRi.
+#
+# Observed cost: batch size 2 does not fit a 10 GB GPU at 16 kHz; batch 1,
+# compiled, peaks at about 4.4 GiB. One training epoch took about 6.5 hours on
+# a 10 GB GPU, plus validation (4,500 forward passes on the 1,000-mixture
+# validation set, half indoor and half outdoor: each variant is scored on the
+# rows that admit it, the clean variant C on all of them). Needs PyTorch 2.14 or newer: with PyTorch 2.11 the compiler
+# fails on the evaluation graph at this geometry. A one-time warning that
+# Inductor does not generate code for complex operators is expected (the model
+# runs its STFT in fp32 inside the forward).
+
+data:
+  dataset_type: polsess
+  batch_size: 1            # Batch size 2 does not fit a 10 GB GPU at 16 kHz (see header); no gradient accumulation.
+  num_workers: 2           # IO knob only — nothing scientific depends on it.
+  prefetch_factor: 2
+  task: SB                 # Speaker separation (forces C=2).
+  sample_rate: 16000       # The corpus must be a 16 kHz render; a guard, not a resampler.
+  train_max_samples: 128000
+  # val_max_samples omitted -> full validation set (each variant on the rows that admit it).
+
+model:
+  model_type: tf_mossformer
+  tf_mossformer:
+    C: 2                   # Speakers (Config.__post_init__ forces this from task=SB).
+    D: 96                  # Embedding dim (paper Table 1, S).
+    num_blocks: 4          # B — each block is a frequency module + a temporal module.
+    ffn_hidden_dim: 256    # H — Conv-SwiGLU hidden dim.
+    conv_kernel_size: 4    # K — Conv1D/Deconv1D kernel inside Conv-SwiGLU.
+    conv_stride: 1         # S — Conv-SwiGLU stride.
+    n_heads: 4             # h — same head count for the local and the global attention.
+    num_groups: 4          # RMSGroupNorm groups.
+    window_t: 31           # w_T — local attention window on the frame axis (frame rate unchanged).
+    window_f: 7            # w_F — paper value; ~5 % of the spectrum at F = 129 vs ~11 % at F = 65 (see header).
+    n_fft: 256             # DOUBLED for 16 kHz: still a 16 ms window -> F = 129 bins.
+    hop_length: 128        # DOUBLED for 16 kHz: still an 8 ms hop -> T = 501 frames at 4 s.
+    gate_kernel_size: 4    # Conv-Gate Conv1D kernel (Table 1's K, read literally).
+    attn_dropout: 0.0      # The paper's recipe: dropout 0.
+
+training:
+  # ---- TF-MossFormer paper's recipe (arXiv:2607.21128 §3.1 = TF-Locoformer's upstream WSJ0-2mix config) ----
+  seed: 42
+  optimizer: adamw         # NOT the default Adam: the TF-MossFormer paper's optimiser.
+  lr: 0.00025              # Paper: 1e-3 @ batch 4, linearly rescaled to batch 1. Peak LR, reached at the end of warmup.
+  warmup_steps: 4000       # Paper: linear warmup over the first 4000 optimizer steps (1/32 of a 128k epoch at bs 1).
+  weight_decay: 0.01       # AdamW decoupled decay.
+  grad_clip_norm: 5.0
+  lr_factor: 0.5           # Halve on plateau.
+  lr_patience: 1           # Halve after 2 epochs without improvement; NOT the paper's 3 (see header).
+  num_epochs: 150          # Paper cap; early stopping governs.
+  early_stopping_patience: 8   # The paper uses 10 (see header).
+  use_amp: true            # bf16 without GradScaler (trainer dispatches on model_type).
+  save_dir: checkpoints
+  save_all_checkpoints: false
+
+  use_wandb: true
+  wandb_project: polsess-separation-16kHz-128k   # Own project: SI-SDR at 16 kHz is not comparable with 8 kHz results.
+  wandb_run_name: tf_mossformer_s_128k_16kHz_final_42
+  log_level: INFO
+
+  # ---- Protocol ----
+  # No curriculum: all 8 MM-IPC variants (incl. C) from epoch 1. Without a curriculum
+  # the plateau scheduler is live from epoch 1 (warmup, per step, is independent of it).
+
+  # Per-variant validation drives the LR scheduler, early stopping and the
+  # best-checkpoint logic via avg SI-SDRi over all 8 MM-IPC variants.
+  per_variant_validation: true
+  validation_variants: null   # null = all 8 MM-IPC variants.

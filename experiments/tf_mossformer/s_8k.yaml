@@ -1,0 +1,93 @@
+# TF-MossFormer S at 8 kHz, on the first 16,000 training rows.
+#
+# TF-MossFormer (Zhao et al. 2026, arXiv:2607.21128) is a time-frequency
+# separator that adds convolution-gated local and global attention to the
+# TF-Locoformer block. No code was released with that paper, so
+# models/tf_mossformer/ is a re-implementation from the paper, built on blocks
+# of the TF-Locoformer code (models/tf_mossformer/tf_locoformer_blocks.py).
+#
+# Architecture: the paper's Table 1, size S: D=96 embedding, 4 blocks (each a
+# frequency module then a temporal module), Conv-SwiGLU hidden size 256,
+# 4 heads, RMSGroupNorm with 4 groups, Conv1D/Deconv1D kernel 4 stride 1,
+# local windows of 31 frames / 7 bins, Conv-Gate kernel 4, STFT n_fft 128 /
+# hop 64 (16 ms / 8 ms at 8 kHz: F = 65 bins, T = 501 frames for a 4 s clip).
+# It builds 5,917,308 parameters (5.92 M) against the paper's 6.0 M in its
+# table and 5.9 M in its abstract; the paper's own size figures do not agree
+# with each other.
+#
+# Recipe: the TF-MossFormer paper's (AdamW, weight decay 0.01, learning rate
+# warmed up linearly over 4,000 steps, plateau halving, gradient clip 5.0,
+# dropout 0, at most 150 epochs, early stop after 10 epochs without
+# improvement), with two changes: batch 2 instead of the paper's 4, with the
+# learning rate scaled linearly from 1e-3 to 5e-4, and lr_patience 1 instead
+# of the paper's 3 (halving after two epochs without improvement). At batch 2
+# an epoch of 16,000 rows has 8,000 optimizer steps, so the warm-up spans half
+# an epoch. The paper trains without a curriculum on a corpus without MM-IPC
+# variants; here a single-stage curriculum trains on the seven variants other
+# than C from epoch 1 and switches the plateau scheduler on from epoch 1.
+# Validation uses the SER and SE variants.
+#
+# Observed cost on a 12 GB GPU (bf16, 4 s clips, training step only): batch 4
+# does not fit; batch 2 uncompiled peaks at 5.7 GiB and 0.36 s per step, and
+# with the model compiled (the default on Linux) at 4.4 GiB and about 0.21 s
+# per step, about 28 minutes per 16,000-row epoch without validation.
+
+data:
+  dataset_type: polsess
+  batch_size: 2            # The TF-MossFormer paper's batch is 4; batch 4 does not fit 12 GB (see header); no gradient accumulation.
+  num_workers: 2           # IO knob only — nothing scientific depends on it.
+  prefetch_factor: 2
+  task: SB                 # Speaker separation (forces C=2).
+  sample_rate: 8000        # The corpus must be an 8 kHz render; a guard, not a resampler.
+  train_max_samples: 16000 # The first 16,000 training rows.
+  val_max_samples: null
+
+model:
+  model_type: tf_mossformer
+  tf_mossformer:
+    C: 2                   # Speakers (Config.__post_init__ forces this from task=SB).
+    D: 96                  # Embedding dim (paper Table 1, S).
+    num_blocks: 4          # B — each block is a frequency module + a temporal module.
+    ffn_hidden_dim: 256    # H — Conv-SwiGLU hidden dim.
+    conv_kernel_size: 4    # K — Conv1D/Deconv1D kernel inside Conv-SwiGLU.
+    conv_stride: 1         # S — Conv-SwiGLU stride.
+    n_heads: 4             # h — same head count for the local and the global attention.
+    num_groups: 4          # RMSGroupNorm groups.
+    window_t: 31           # w_T — local attention window on the frame axis.
+    window_f: 7            # w_F — local attention window on the frequency axis.
+    gate_kernel_size: 4    # Conv-Gate Conv1D kernel (Table 1's K, read literally).
+    n_fft: 128             # 16 ms at 8 kHz -> F = 65 bins.
+    hop_length: 64         # 8 ms at 8 kHz -> T = 501 frames for a 4.000 s clip.
+    attn_dropout: 0.0      # The paper's recipe: dropout 0.
+
+training:
+  # ---- TF-MossFormer paper's recipe (arXiv:2607.21128 §3.1 = TF-Locoformer's upstream WSJ0-2mix config) ----
+  seed: 42
+  optimizer: adamw         # NOT the default Adam: the TF-MossFormer paper's optimiser.
+  lr: 0.0005               # Paper: 1e-3 @ batch 4, scaled linearly with the batch (lr/sample constant): x2/4 at batch 2. Peak LR, reached at the end of warmup.
+  warmup_steps: 4000       # Linear warmup to `lr`; then ReduceLROnPlateau takes over.
+  weight_decay: 0.01       # AdamW decoupled decay.
+  grad_clip_norm: 5.0
+  lr_factor: 0.5           # Halve on plateau.
+  lr_patience: 1           # ...after 2 epochs without improvement (the paper: 3; see header).
+  num_epochs: 150          # Cap; early stopping governs.
+  early_stopping_patience: 10
+  use_amp: true            # bf16 without GradScaler (trainer dispatches on model_type).
+  save_dir: checkpoints
+  save_all_checkpoints: false
+
+  use_wandb: true
+  wandb_project: polsess-separation-real16k
+  wandb_run_name: 16k_tf_mossformer_s_42
+  log_level: INFO
+
+  # ---- Protocol ----
+  validation_variants: ["SER", "SE"]
+  # per_variant_validation left at its default (false).
+
+  # Single-stage curriculum: the 7 variants other than C, plateau scheduler
+  # switched on from epoch 1 (see header).
+  curriculum_learning:
+    - epoch: 1
+      variants: ["R", "S", "SR", "E", "ER", "SE", "SER"]
+      lr_scheduler: start
